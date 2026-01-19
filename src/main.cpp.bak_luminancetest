@@ -1,0 +1,154 @@
+#include <M5Unified.h>
+#include <WiFi.h>
+
+bool g_bh1750_ready = false;
+uint8_t g_bh1750_addr = 0x00;
+uint32_t g_last_scan_ms = 0;
+uint32_t g_fail_count = 0;
+
+// BH1750のI2C設定（CoreS3のGrove Port A: SDA=GPIO2, SCL=GPIO1）
+static constexpr uint8_t BH1750_I2C_ADDR = 0x23;
+static constexpr uint8_t BH1750_POWER_ON = 0x01;
+static constexpr uint8_t BH1750_RESET = 0x07;
+static constexpr uint8_t BH1750_CONT_H_RES = 0x10;
+static constexpr uint32_t BH1750_I2C_FREQ = 50000;
+
+static constexpr uint32_t SCAN_INTERVAL_MS = 5000;
+static constexpr uint32_t READ_INTERVAL_MS = 1000;
+
+static bool writeBh1750Command(uint8_t addr, uint8_t command) {
+    if (!M5.Ex_I2C.start(addr, false, BH1750_I2C_FREQ)) {
+        return false;
+    }
+    if (!M5.Ex_I2C.write(command)) {
+        M5.Ex_I2C.stop();
+        return false;
+    }
+    return M5.Ex_I2C.stop();
+}
+
+static bool readBh1750Lux(uint8_t addr, float &lux) {
+    if (!M5.Ex_I2C.start(addr, true, BH1750_I2C_FREQ)) {
+        return false;
+    }
+    uint8_t buf[2] = {};
+    if (!M5.Ex_I2C.read(buf, 2, true)) {
+        M5.Ex_I2C.stop();
+        return false;
+    }
+    if (!M5.Ex_I2C.stop()) {
+        return false;
+    }
+
+    const uint16_t raw = (static_cast<uint16_t>(buf[0]) << 8) | buf[1];
+    lux = raw / 1.2f;
+    return true;
+}
+
+static uint8_t detectBh1750Address() {
+    return M5.Ex_I2C.scanID(BH1750_I2C_ADDR, BH1750_I2C_FREQ) ? BH1750_I2C_ADDR : 0x00;
+}
+
+static void scanI2CBus() {
+    Serial.println("I2C scan start");
+    bool found = false;
+    for (uint8_t addr = 0x08; addr <= 0x77; ++addr) {
+        if (M5.Ex_I2C.scanID(addr, BH1750_I2C_FREQ)) {
+            Serial.printf("I2C found: 0x%02X\n", addr);
+            found = true;
+        }
+    }
+    if (!found) {
+        Serial.println("I2C scan: no devices found");
+    }
+    Serial.println("I2C scan end");
+}
+
+static bool initBh1750() {
+    M5.Ex_I2C.release();
+    if (!M5.Ex_I2C.begin(I2C_NUM_0, 2, 1)) {
+        Serial.println("BH1750 I2C begin failed");
+        return false;
+    }
+    delay(50);
+    g_bh1750_addr = detectBh1750Address();
+    if (g_bh1750_addr == 0x00) {
+        Serial.println("BH1750 address not found");
+        scanI2CBus();
+        return false;
+    }
+    if (!writeBh1750Command(g_bh1750_addr, BH1750_POWER_ON)) {
+        return false;
+    }
+    if (!writeBh1750Command(g_bh1750_addr, BH1750_RESET)) {
+        return false;
+    }
+    if (!writeBh1750Command(g_bh1750_addr, BH1750_CONT_H_RES)) {
+        return false;
+    }
+    return true;
+}
+
+void setup() {
+    auto cfg = M5.config();
+    cfg.output_power = true;
+    M5.begin(cfg);
+    Serial.begin(115200);
+
+    M5.Power.setExtOutput(true);
+    delay(100);
+
+    g_bh1750_ready = initBh1750();
+    if (!g_bh1750_ready) {
+        Serial.println("BH1750 init failed");
+    }
+
+    M5.Display.setTextSize(2);
+    M5.Display.setTextColor(WHITE, BLACK);
+    M5.Display.setCursor(0, 0);
+}
+
+void loop() {
+    M5.update();
+
+    static uint32_t last_read_ms = 0;
+    const uint32_t now = millis();
+    if (now - last_read_ms < READ_INTERVAL_MS) {
+        return;
+    }
+    last_read_ms = now;
+
+    float lux = 0.0f;
+    bool read_ok = false;
+    if (g_bh1750_ready) {
+        read_ok = readBh1750Lux(g_bh1750_addr, lux);
+    }
+    if (!read_ok) {
+        g_bh1750_ready = false;
+        g_fail_count++;
+    }
+    if (!g_bh1750_ready && (now - g_last_scan_ms) >= SCAN_INTERVAL_MS) {
+        g_last_scan_ms = now;
+        g_bh1750_ready = initBh1750();
+    }
+
+    M5.Display.fillScreen(BLACK);
+    M5.Display.setCursor(0, 0);
+    M5.Display.printf("BH1750 Test\n");
+    M5.Display.printf("Bus: I2C_NUM_0\n");
+    M5.Display.printf("Pins: SDA=2 SCL=1\n");
+    M5.Display.printf("Freq: %lu Hz\n", static_cast<unsigned long>(BH1750_I2C_FREQ));
+    if (g_bh1750_ready) {
+        M5.Display.printf("Addr: 0x%02X\n", g_bh1750_addr);
+    } else {
+        M5.Display.printf("Addr: --\n");
+    }
+    if (read_ok) {
+        M5.Display.printf("Lux: %.1f\n", lux);
+        M5.Display.printf("State: OK\n");
+    } else {
+        M5.Display.printf("Lux: --\n");
+        M5.Display.printf("State: NG\n");
+    }
+    M5.Display.printf("Fails: %lu\n", static_cast<unsigned long>(g_fail_count));
+}

@@ -1,0 +1,18 @@
+[env:m5stack-cores3]
+platform = espressif32
+board = m5stack-cores3
+framework = arduino
+
+; Matter対応を有効化
+build_flags = 
+    -DARDUINO_MATTER_ENABLE
+    -DARDUINO_USB_CDC_ON_BOOT=1
+    -DARDUINO_USB_MODE=1
+
+; Matterは巨大なため専用のパーティションテーブルが必要
+board_build.partitions = matter_w_ota.csv
+
+lib_deps =
+    m5stack/M5Unified
+
+monitor_speed = 115200
